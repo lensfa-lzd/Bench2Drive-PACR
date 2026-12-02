@@ -338,6 +338,17 @@ class StatisticsManager(object):
         else:
             self._results.checkpoint.records.append(route_record)
 
+    def write_setup_failure(self, route_index, entry_status, crash_message, error):
+        """Bench2Drive-PACR: persist a failed setup before driving criteria are available."""
+        record = self._results.checkpoint.records[route_index]
+        record.index = route_index
+        record.status = 'Failed - ' + crash_message
+        record.setup_error = f"{type(error).__name__}: {error}"
+        if pacr:
+            record.physics_context = pacr.snapshot()
+        self.save_entry_status(entry_status)
+        self.write_statistics()
+
     def set_scenario(self, scenario):
         """Sets the scenario from which the statistics will be taken"""
         self._scenario = scenario

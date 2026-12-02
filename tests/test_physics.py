@@ -235,3 +235,21 @@ def test_friction_readback_follows_acknowledged_command(result):
         assert events == (["read", "submit"] if result == "missing" else ["read", "submit", "check receipt"])
         assert not record["ok"] and record["wheel_friction"] is None
         assert ("received 0" if result == "missing" else "actor destroyed") in record["error"]
+
+
+@pytest.mark.parametrize("rejected", [True, False], ids=["rejected", "readback_mismatch"])
+def test_failed_ego_application_is_archived_and_stops_setup(monkeypatch, rejected):
+    vehicle = Vehicle("vehicle.lincoln.mkz_2020", 60, 3.5, ignore_write=True)
+    monkeypatch.setenv("B2D_PACR_VEHICLE", "passenger")
+    monkeypatch.setenv("B2D_PACR_FRICTION_CONFIG", str(CONFIG))
+    submit = accept_control
+    if rejected:
+        def submit(actor, control):
+            return [SimpleNamespace(has_error=lambda: True, error="physics disabled")]
+    monkeypatch.setattr(runtime, "_submit_physics_control", submit)
+    runtime.begin_route()
+    with pytest.raises(RuntimeError, match=r"Ego friction failed on vehicle\.lincoln\.mkz_2020"):
+        runtime.apply_ego(vehicle)
+    ego = runtime.snapshot()["rain_friction"]["ego"]
+    assert ego["ok"] is False
+    assert ("physics disabled" if rejected else "wheel readback") in ego["error"]

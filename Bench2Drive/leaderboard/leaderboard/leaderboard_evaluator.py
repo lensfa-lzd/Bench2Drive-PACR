@@ -424,11 +424,17 @@ class LeaderboardEvaluator(object):
         print("\033[1m> Running the route\033[0m", flush=True)
 
         # Run the scenario
+        setup_error = None
         try:
             # Load scenario and run it
             if args.record:
                 self.client.start_recorder("{}/{}_rep{}.log".format(args.record, config.name, config.repetition_index))
-            self.manager.load_scenario(self.route_scenario, self.agent_instance, config.index, config.repetition_index)
+            try:
+                self.manager.load_scenario(self.route_scenario, self.agent_instance, config.index, config.repetition_index)
+            except Exception as exc:
+                if os.environ.get("B2D_PACR_MANAGED_SERVER") == "1":
+                    setup_error = exc
+                raise
             self.manager.tick_count = 0
             self.manager.run_scenario()
 
@@ -454,8 +460,14 @@ class LeaderboardEvaluator(object):
         # Stop the scenario
         try:
             print("\033[1m> Stopping the route\033[0m", flush=True)
-            self.manager.stop_scenario()
-            self._register_statistics(config.index, entry_status, crash_message)
+            if setup_error is not None:
+                # Sensor setup can fail before the manager starts its driving thread.
+                # Flush the diagnostic before any teardown that calls into CARLA.
+                entry_status, crash_message = FAILURE_MESSAGES["Simulation"]
+                self.statistics_manager.write_setup_failure(config.index, entry_status, crash_message, setup_error)
+            else:
+                self.manager.stop_scenario()
+                self._register_statistics(config.index, entry_status, crash_message)
 
             if args.record:
                 self.client.stop_recorder()

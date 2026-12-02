@@ -341,12 +341,41 @@ def test_diffad_identity_uses_helpers_and_checked_out_pacr_revision(tmp_path, mo
     assert queue.fingerprint(config)['PACR source revision'] != first['PACR source revision']
 
 
+def load_evaluator_module(monkeypatch, carla):
+    import importlib.util
+    from types import ModuleType
+    from b2d_pacr.runner import EVALUATOR
+
+    # Exercise the shipped evaluator method without loading an actual CARLA ABI,
+    # navigation package, sensors or model.
+    imports = {
+        'carla': carla,
+        'srunner.scenariomanager.carla_data_provider': {},
+        'srunner.scenariomanager.timer': {'GameTime': object},
+        'srunner.scenariomanager.watchdog': {'Watchdog': object},
+        'leaderboard.scenarios.scenario_manager': {'ScenarioManager': object},
+        'leaderboard.scenarios.route_scenario': {'RouteScenario': object},
+        'leaderboard.envs.sensor_interface': {'SensorConfigurationInvalid': Exception},
+        'leaderboard.autoagents.agent_wrapper': {'AgentError': Exception, 'TickRuntimeError': Exception,
+                                                 'validate_sensor_configuration': None},
+        'leaderboard.utils.statistics_manager': {'StatisticsManager': object, 'FAILURE_MESSAGES': {}},
+        'leaderboard.utils.route_indexer': {'RouteIndexer': object},
+        'pkg_resources': {},
+    }
+    for name, attributes in imports.items():
+        placeholder = ModuleType(name)
+        vars(placeholder).update(attributes)
+        monkeypatch.setitem(sys.modules, name, placeholder)
+    spec = importlib.util.spec_from_file_location('startup_evaluator', EVALUATOR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.mark.parametrize("stage", ["early exit", "exit during RPC", "world exhausted",
                                     "TM exhausted", "ready"])
 def test_evaluator_startup_bounds(monkeypatch, tmp_path, stage):
-    import importlib.util
-    from types import ModuleType, SimpleNamespace
-    from b2d_pacr.runner import EVALUATOR
+    from types import SimpleNamespace
 
     state = dict(exitcode=None, world=0, tm=0, timeouts=[])
     class Client:
@@ -379,29 +408,7 @@ def test_evaluator_startup_bounds(monkeypatch, tmp_path, stage):
                 raise subprocess.TimeoutExpired('owned CARLA', timeout)
             return state['exitcode']
 
-    # Exercise the shipped evaluator method without loading an actual CARLA ABI,
-    # navigation package, sensors or model.
-    imports = {
-        'carla': {'Client': Client, 'WorldSettings': lambda **kwargs: kwargs},
-        'srunner.scenariomanager.carla_data_provider': {},
-        'srunner.scenariomanager.timer': {'GameTime': object},
-        'srunner.scenariomanager.watchdog': {'Watchdog': object},
-        'leaderboard.scenarios.scenario_manager': {'ScenarioManager': object},
-        'leaderboard.scenarios.route_scenario': {'RouteScenario': object},
-        'leaderboard.envs.sensor_interface': {'SensorConfigurationInvalid': Exception},
-        'leaderboard.autoagents.agent_wrapper': {'AgentError': Exception, 'TickRuntimeError': Exception,
-                                                 'validate_sensor_configuration': None},
-        'leaderboard.utils.statistics_manager': {'StatisticsManager': object, 'FAILURE_MESSAGES': {}},
-        'leaderboard.utils.route_indexer': {'RouteIndexer': object},
-        'pkg_resources': {},
-    }
-    for name, attributes in imports.items():
-        placeholder = ModuleType(name)
-        vars(placeholder).update(attributes)
-        monkeypatch.setitem(sys.modules, name, placeholder)
-    spec = importlib.util.spec_from_file_location('startup_evaluator', EVALUATOR)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_evaluator_module(monkeypatch, {'Client': Client, 'WorldSettings': lambda **kwargs: kwargs})
     monkeypatch.setenv('CARLA_ROOT', str(tmp_path))
     monkeypatch.setenv('B2D_PACR_MANAGED_SERVER', '1')
     monkeypatch.setattr(subprocess, 'Popen', lambda *args, **kw: Server())
@@ -421,3 +428,131 @@ def test_evaluator_startup_bounds(monkeypatch, tmp_path, stage):
         assert all(t <= 10 for t in state['timeouts'])
     assert state['world'] == {'early exit': 0, 'world exhausted': 20}.get(stage, 1)
     assert state['tm'] == {'TM exhausted': 40, 'ready': 1}.get(stage, 0)
+
+
+@pytest.mark.parametrize("dataset,subset,expected", [
+    ("copy", False, True),
+    ("modified default", False, False),
+    ("copy", True, False),
+])
+def test_official_coverage_uses_upstream_routes(experiment, monkeypatch, dataset, subset, expected):
+    from b2d_pacr import runner
+    from b2d_pacr.results import export_official
+
+    root, out, command = experiment
+    relative = Path("leaderboard/data/bench2drive220.xml")
+    upstream = (runner.B2D / relative).read_bytes()
+    copy = root / "custom.xml"
+    copy.write_bytes(upstream)
+    monkeypatch.setattr(runner, "B2D", root / "checkout")
+    default = runner.B2D / relative
+    default.parent.mkdir(parents=True)
+    default.write_bytes(upstream.replace(b'town="Town12"', b'town="Town13"', 1))
+
+    routes = copy if dataset == "copy" else default
+    extra = ["--route-id", "1711"] if subset else []
+    command("run", "--routes", str(routes), "--routes-per-task", "220", *extra)
+    coverage = read(export_official(out) / "coverage.json")
+    assert coverage["terminal"] == (1 if subset else 220)
+    assert coverage["complete"]
+    assert coverage["official_220_complete"] is expected
+
+
+def test_terminal_with_explicit_ego_physics_failure_is_retryable(tmp_path):
+    from b2d_pacr.results import inspect_attempt
+
+    contexts = {
+        "failed": {"rain_friction": {"ego": {"ok": False, "error": "wheel readback mismatch"}}},
+        "verified": {"rain_friction": {"ego": {"ok": True}}},
+        "legacy": {"rain_friction": {"ego": None}},
+        "traffic": {"rain_friction": {"traffic": {"n_failed": 1}}},
+        "native": None,
+    }
+    records = []
+    for index, (rid, context) in enumerate(contexts.items()):
+        record = dict(index=index, route_id=f"RouteScenario_{rid}_rep0", save_name=rid,
+                      status="Perfect", scores={"score_composed": 100.}, infractions={})
+        if context is not None:
+            record["physics_context"] = context
+        records.append(record)
+    checkpoint = tmp_path / "result.json"
+    original = json.dumps({"entry_status": "Finished", "_checkpoint": {"records": records}})
+    checkpoint.write_text(original)
+    terminals, failed = inspect_attempt(tmp_path, contexts)
+    assert set(terminals) == {"verified", "legacy", "traffic", "native"}
+    assert failed == {"failed": "Ego friction failed: wheel readback mismatch"}
+    assert checkpoint.read_text() == original
+
+
+def test_managed_sensor_setup_failure_persists_before_teardown(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from b2d_pacr import runtime
+    from b2d_pacr.results import inspect_attempt
+
+    monkeypatch.syspath_prepend(str(ROOT / "Bench2Drive/leaderboard"))
+    monkeypatch.syspath_prepend(str(ROOT / "Bench2Drive/scenario_runner"))
+    monkeypatch.setenv("B2D_PACR_MANAGED_SERVER", "1")
+    monkeypatch.setenv("B2D_PACR_VEHICLE", "van")
+    monkeypatch.setenv("B2D_PACR_FRICTION_CONFIG", str(ROOT / "configs/weather_friction.yaml"))
+    # The offline test uses only the local-file writer and the new-route path.
+    monkeypatch.setitem(sys.modules, "dictor", SimpleNamespace(dictor=None))
+    from leaderboard.utils import statistics_manager as stats
+
+    monkeypatch.setattr(stats, "pacr", runtime)
+    checkpoint = tmp_path / "result.json"
+    archive = stats.StatisticsManager(str(checkpoint), None)
+    module = load_evaluator_module(monkeypatch, {})
+    module.FAILURE_MESSAGES = stats.FAILURE_MESSAGES
+    module.AgentError = type("AgentError", (Exception,), {})
+    module.TickRuntimeError = type("TickRuntimeError", (Exception,), {})
+    module.get_weather_id = lambda weather: "Wet"
+    module.Watchdog = Mock()
+    module.RouteScenario = Mock(return_value=SimpleNamespace(route=[], gps_route=[]))
+
+    vehicle = SimpleNamespace(
+        type_id="vehicle.mercedes.sprinter",
+        get_world=lambda: SimpleNamespace(get_weather=lambda: SimpleNamespace(precipitation=60)),
+        get_physics_control=lambda: SimpleNamespace(wheels=[SimpleNamespace(tire_friction=3.5)]),
+    )
+    monkeypatch.setattr(runtime, "_submit_physics_control", lambda actor, control: [
+        SimpleNamespace(has_error=lambda: True, error="physics disabled")])
+
+    def load_scenario(*args):
+        runtime.observe_ego(vehicle)
+        runtime.apply_ego(vehicle)
+
+    persisted_at_cleanup = []
+    def cleanup():
+        persisted_at_cleanup.append(read(checkpoint))
+        raise RuntimeError("server disconnected during cleanup")
+
+    evaluator = object.__new__(module.LeaderboardEvaluator)
+    evaluator.world = object()
+    evaluator.statistics_manager = archive
+    evaluator._load_and_wait_for_world = Mock()
+    evaluator.manager = Mock(load_scenario=load_scenario)
+    evaluator._cleanup = cleanup
+    evaluator.sensors = ["previously validated"]
+    agent_class = Mock()
+    agent_class.get_ros_version.return_value = 0
+    evaluator.module_agent = SimpleNamespace(get_entry_point=lambda: "Agent", Agent=agent_class)
+    args = SimpleNamespace(debug=False, timeout=30, host="localhost", port=2000, agent_config="", record=False)
+    config = SimpleNamespace(name="RouteScenario_1711", repetition_index=0, town="Town12", index=0,
+                             scenario_configs=[SimpleNamespace(name="Example")], weather=[(0, object())])
+
+    assert evaluator._load_and_run_scenario(args, config)
+    evaluator.manager.run_scenario.assert_not_called()
+    evaluator.manager.stop_scenario.assert_not_called()
+    raw = read(checkpoint)
+    assert persisted_at_cleanup == [raw]
+    assert raw["entry_status"] == "Crashed"
+    record, = raw["_checkpoint"]["records"]
+    assert record["status"] == "Failed - Simulation crashed"
+    assert "physics disabled" in record["setup_error"]
+    context = record["physics_context"]
+    assert context["ego_blueprint"] == vehicle.type_id
+    assert context["rain_friction"]["ego"]["ok"] is False
+    assert "physics disabled" in context["rain_friction"]["ego"]["error"]
+    selected, failures = inspect_attempt(tmp_path, ["1711"])
+    assert not selected and "physics disabled" in failures["1711"]

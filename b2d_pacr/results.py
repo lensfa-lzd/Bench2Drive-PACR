@@ -7,6 +7,9 @@ import shutil
 import tempfile
 
 
+# SHA-256 of leaderboard/data/bench2drive220.xml at upstream Bench2Drive 7ec25d1.
+OFFICIAL_ROUTES_SHA256 = "ffff24b3a2b8584632730fb42de7cb6036af780c3952cfef08ee8cf96a712f88"
+
 # These are outcomes of driving a route, including the leaderboard's 4000-tick limit.
 TERMINAL = {
     "Completed", "Perfect", "Failed - Agent got blocked", "Failed - Agent timed out",
@@ -30,6 +33,18 @@ def write_json(path, value):
         finally:
             if os.path.exists(stream.name):
                 os.unlink(stream.name)
+
+
+def ego_friction_failure(record):
+    """Only an explicit failed ego application invalidates a physics run."""
+    ego = record
+    for key in ("physics_context", "rain_friction", "ego"):
+        if not isinstance(ego, dict):
+            return None
+        ego = ego.get(key)
+    if isinstance(ego, dict) and ego.get("ok") is False:
+        return "Ego friction failed: " + str(ego.get("error") or "application could not be verified")
+    return None
 
 
 def inspect_attempt(directory, route_ids):
@@ -60,7 +75,10 @@ def inspect_attempt(directory, route_ids):
                         and isinstance(name, str) and name not in ("", ".", "..")
                         and Path(name).name == name)
         entry = data.get("entry_status")
-        if entry == "Invalid" or (entry in ("Rejected", "Crashed") and i + 1 == len(records)):
+        physics_error = ego_friction_failure(record)
+        if physics_error is not None:
+            failed[rid] = physics_error
+        elif entry == "Invalid" or (entry in ("Rejected", "Crashed") and i + 1 == len(records)):
             failed[rid] = "%s (%s)" % (status, entry)
         elif isinstance(status, str) and status in TERMINAL and fields_valid:
             terminal[rid] = (directory, record)
@@ -93,8 +111,7 @@ def history(run_dir, manifest):
 
 def export_official(run_dir):
     """Publish one raw route record and its corresponding metrics per verified route."""
-    from b2d_pacr.queue import digest, run_lock
-    from b2d_pacr.runner import B2D
+    from b2d_pacr.queue import run_lock
     run_dir = Path(run_dir).resolve()
     with run_lock(run_dir):
         manifest = read_json(run_dir / "run.json")
@@ -136,7 +153,7 @@ def export_official(run_dir):
                 "total": len(ids), "terminal": len(selected), "complete": len(selected) == len(ids),
                 "official_220_complete": (
                     len(selected) == len(ids) == 220
-                    and manifest["fingerprint"]["routes"] == digest(B2D / "leaderboard/data/bench2drive220.xml")
+                    and manifest["fingerprint"]["routes"] == OFFICIAL_ROUTES_SHA256
                 ),
                 "missing_routes": [rid for rid in ids if rid not in selected],
                 "missing_metrics": missing_metrics,

@@ -24,10 +24,7 @@ class RoutePhysics:
         self.context = PhysicsContext(vehicle)
 
     def apply(self, vehicle):
-        record = apply_friction(vehicle, self.table, self.baselines, _submit_physics_control)
-        if not record["ok"]:
-            warnings.warn(f"Friction on {vehicle.type_id}: {record['error']}", stacklevel=2)
-        return record
+        return apply_friction(vehicle, self.table, self.baselines, _submit_physics_control)
 
 
 _route = None
@@ -83,11 +80,17 @@ def observe_sensor_mounts(world_snapshot, ego_id, sensor_ids):
 
 
 def apply_ego(vehicle):
-    _route.context.ego = _route.apply(vehicle)
+    record = _route.apply(vehicle)
+    _route.context.ego = record
+    if not record["ok"]:
+        raise RuntimeError(f"Ego friction failed on {vehicle.type_id}: {record['error']}")
 
 
 def apply_traffic(vehicle):
-    _route.context.record_traffic(_route.apply(vehicle))
+    record = _route.apply(vehicle)
+    _route.context.record_traffic(record)
+    if not record["ok"]:
+        warnings.warn(f"Friction on {vehicle.type_id}: {record['error']}", stacklevel=2)
 
 
 def snapshot():
