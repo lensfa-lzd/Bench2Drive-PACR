@@ -1,0 +1,11 @@
+# Select the inference dependencies at the versions used by the pinned model.
+-c ../../dependencies/PACR/models/diffad/requirements.txt
+diffusers
+huggingface-hub
+safetensors
+timm
+pycls
+einops
+torchdiffeq
+torchvision
+ninja
