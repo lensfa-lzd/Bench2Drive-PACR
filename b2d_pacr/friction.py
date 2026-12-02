@@ -31,7 +31,7 @@ def friction_scale(precipitation, table):
     return table[-1][1]
 
 
-def apply_friction(vehicle, table, baselines):
+def apply_friction(vehicle, table, baselines, submit_control):
     """Apply the PACR wheel recipe and verify every tire against a fresh CARLA read."""
     blueprint = vehicle.type_id
     record = dict(blueprint=blueprint, ok=False, precipitation=None, scale=None,
@@ -71,7 +71,13 @@ def apply_friction(vehicle, table, baselines):
                 raise ValueError("target tire friction exceeds the wheel control's range")
             wheels.append(wheel)
         control.wheels = wheels
-        vehicle.apply_physics_control(control)
+        # Wait for the server's command response before reading physics. The
+        # vehicle-level setter returns before the server processes its write.
+        responses = submit_control(vehicle, control)
+        if len(responses) != 1:
+            raise RuntimeError(f"Expected one physics command response, received {len(responses)}")
+        if responses[0].has_error():
+            raise RuntimeError(f"CARLA rejected the physics command: {responses[0].error}")
         observed = [float(w.tire_friction) for w in vehicle.get_physics_control().wheels]
         record["wheel_friction"] = [v if math.isfinite(v) else None for v in observed]
         if len(observed) != len(wheels) or not all(

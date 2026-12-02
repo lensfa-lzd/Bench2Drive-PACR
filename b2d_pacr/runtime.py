@@ -8,6 +8,14 @@ from b2d_pacr.physics_context import PhysicsContext
 from b2d_pacr.vehicles import AXES, PSEUDO_SENSORS, load_profile, remap_sensor
 
 
+def _submit_physics_control(vehicle, control):
+    import carla
+    from srunner.scenariomanager.carla_data_provider import CarlaDataProvider
+
+    command = carla.command.ApplyVehiclePhysicsControl(vehicle, control)
+    return CarlaDataProvider.get_client().apply_batch_sync([command], False)
+
+
 class RoutePhysics:
     def __init__(self, vehicle, friction_config):
         self.profile = load_profile(vehicle)
@@ -16,7 +24,7 @@ class RoutePhysics:
         self.context = PhysicsContext(vehicle)
 
     def apply(self, vehicle):
-        record = apply_friction(vehicle, self.table, self.baselines)
+        record = apply_friction(vehicle, self.table, self.baselines, _submit_physics_control)
         if not record["ok"]:
             warnings.warn(f"Friction on {vehicle.type_id}: {record['error']}", stacklevel=2)
         return record

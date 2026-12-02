@@ -35,10 +35,15 @@ class Vehicle:
     def get_physics_control(self):
         return copy.deepcopy(self.control)
 
-    def apply_physics_control(self, control):
+    def accept_control(self, control):
         self.writes += 1
         if not self.ignore_write:
             self.control = copy.deepcopy(control)
+
+
+def accept_control(vehicle, control):
+    vehicle.accept_control(control)
+    return [SimpleNamespace(has_error=lambda: False)]
 
 
 @pytest.mark.parametrize("vehicle,blueprint,positions", [
@@ -86,6 +91,7 @@ def test_rain_lookup():
 
 
 def test_route_context_uses_actor_readbacks_and_resets(monkeypatch):
+    monkeypatch.setattr(runtime, "_submit_physics_control", accept_control)
     monkeypatch.setenv("B2D_PACR_VEHICLE", "van")
     monkeypatch.setenv("B2D_PACR_FRICTION_CONFIG", str(CONFIG))
     runtime.begin_route()
@@ -126,6 +132,7 @@ def test_route_context_uses_actor_readbacks_and_resets(monkeypatch):
 
 
 def test_failed_rpc_and_wheel_floor(monkeypatch):
+    monkeypatch.setattr(runtime, "_submit_physics_control", accept_control)
     monkeypatch.setenv("B2D_PACR_VEHICLE", "passenger")
     monkeypatch.setenv("B2D_PACR_FRICTION_CONFIG", str(CONFIG))
     runtime.begin_route()
@@ -175,7 +182,7 @@ def test_native_sensor_readback_is_independent_of_requested_mounts(monkeypatch, 
 
 def test_nonfinite_target_rejected_before_write():
     vehicle = Vehicle("vehicle.audi.a2", 0.0, 1e200)
-    record = apply_friction(vehicle, [(0.0, 1e200)], {})
+    record = apply_friction(vehicle, [(0.0, 1e200)], {}, accept_control)
     assert not vehicle.writes and not record["ok"]
     assert record["target"] is None and "nonfinite target" in record["error"]
     json.dumps(record, allow_nan=False)
@@ -183,13 +190,48 @@ def test_nonfinite_target_rejected_before_write():
 
 def test_nonfinite_readback_can_be_archived_as_json():
     class BrokenReadback(Vehicle):
-        def apply_physics_control(self, control):
-            super().apply_physics_control(control)
+        def accept_control(self, control):
+            super().accept_control(control)
             self.control.wheels[0].tire_friction = float("nan")
             self.control.wheels[1].tire_friction = float("inf")
 
     vehicle = BrokenReadback("vehicle.audi.a2", 0, 3.)
-    record = apply_friction(vehicle, [(0., 1.)], {})
+    record = apply_friction(vehicle, [(0., 1.)], {}, accept_control)
     assert not record["ok"] and "readback" in record["error"]
     assert record["wheel_friction"] == [None, None, 3., 3.]
     json.dumps(record, allow_nan=False)
+
+
+@pytest.mark.parametrize("result", ["applied", "rejected", "missing"])
+def test_friction_readback_follows_acknowledged_command(result):
+    vehicle = Vehicle("vehicle.nissan.patrol", 50, 3.5)
+    events = []
+    get_physics = vehicle.get_physics_control
+
+    def read():
+        events.append("read")
+        return get_physics()
+
+    vehicle.get_physics_control = read
+
+    def submit(actor, control):
+        events.append("submit")
+        if result == "missing":
+            return []
+        if result == "applied":
+            actor.accept_control(control)
+
+        def has_error():
+            events.append("check receipt")
+            return result == "rejected"
+
+        return [SimpleNamespace(has_error=has_error, error="actor destroyed")]
+
+    record = apply_friction(vehicle, load_table(CONFIG), {}, submit)
+    if result == "applied":
+        assert events == ["read", "submit", "check receipt", "read"]
+        assert record["ok"] and record["wheel_friction"] == pytest.approx([3.5 * (0.75 - .2 * 20 / 30)] * 4)
+    else:
+        assert events == (["read", "submit"] if result == "missing" else ["read", "submit", "check receipt"])
+        assert not record["ok"] and record["wheel_friction"] is None
+        assert ("received 0" if result == "missing" else "actor destroyed") in record["error"]
