@@ -1,0 +1,3 @@
+[submodule "dependencies/PACR"]
+	path = dependencies/PACR
+	url = https://github.com/lensfa-lzd/PACR.git
