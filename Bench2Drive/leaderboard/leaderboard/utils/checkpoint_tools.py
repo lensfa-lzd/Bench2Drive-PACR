@@ -5,6 +5,7 @@ except ImportError:
     import json
 import requests
 import os.path
+import tempfile
 
 
 def autodetect_proxy():
@@ -55,6 +56,18 @@ def save_dict(endpoint, data):
             _ = requests.patch(url=endpoint, headers={'content-type':'application/json'}, data=json.dumps(data, indent=4, sort_keys=True), proxies=proxies)
         else:
             _ = requests.patch(url=endpoint, headers={'content-type':'application/json'}, data=json.dumps(data, indent=4, sort_keys=True))
+    elif os.environ.get("B2D_PACR_MANAGED_SERVER") == "1":
+        # Bench2Drive-PACR: preserve the preceding checkpoint if a worker
+        # is interrupted during the next local checkpoint serialization.
+        with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(os.path.abspath(endpoint)),
+                                         delete=False) as fd:
+            try:
+                json.dump(data, fd, indent=4)
+                fd.flush()
+                os.replace(fd.name, endpoint)
+            finally:
+                if os.path.exists(fd.name):
+                    os.unlink(fd.name)
     else:
         with open(endpoint, 'w') as fd:
             json.dump(data, fd, indent=4)

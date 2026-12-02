@@ -4,6 +4,8 @@
 #
 # This work is licensed under the terms of the MIT license.
 # For a copy, see <https://opensource.org/licenses/MIT>.
+# Bench2Drive-PACR modifications: owned server supervision, bounded startup,
+# location-independent weather lookup and per-route agent configuration.
 
 """
 CARLA Challenge Evaluator Routes
@@ -63,7 +65,8 @@ def find_free_port(starting_port):
 
 def get_weather_id(weather_conditions):
     from xml.etree import ElementTree as ET
-    tree = ET.parse('leaderboard/data/weather.xml')
+    # Bench2Drive-PACR: allow agent-relative paths from the caller's directory.
+    tree = ET.parse(os.path.join(os.path.dirname(__file__), '..', 'data', 'weather.xml'))
     root = tree.getroot()
     def conditions_match(weather, conditions):
         for (key, value) in weather:
@@ -199,51 +202,69 @@ class LeaderboardEvaluator(object):
         Prepares the simulation by getting the client, and setting up the world and traffic manager settings
         """
         self.carla_path = os.environ["CARLA_ROOT"]
-        args.port = find_free_port(args.port)
-        cmd1 = f"{os.path.join(self.carla_path, 'CarlaUE4.sh')} -RenderOffScreen -nosound -carla-rpc-port={args.port} -graphicsadapter={args.gpu_rank}"
-        self.server = subprocess.Popen(cmd1, shell=True, preexec_fn=os.setsid)
-        print(cmd1, self.server.returncode, flush=True)
-        atexit.register(os.killpg, self.server.pid, signal.SIGKILL)
-        time.sleep(30)
-            
-        attempts = 0
-        num_max_restarts = 20
-        while attempts < num_max_restarts:
-            try:
-                client = carla.Client(args.host, args.port)
-                if args.timeout:
-                    client_timeout = args.timeout
-                client.set_timeout(client_timeout)
+        # Bench2Drive-PACR: the local queue reserves the ports and supervises
+        # a dedicated group containing both the evaluator and its CARLA children.
+        managed = os.environ.get("B2D_PACR_MANAGED_SERVER") == "1"
+        if not managed:
+            args.port = find_free_port(args.port)
+        command = [os.path.join(self.carla_path, 'CarlaUE4.sh'), '-RenderOffScreen', '-nosound',
+                   f'-carla-rpc-port={args.port}', f'-graphicsadapter={args.gpu_rank}']
+        self.server = subprocess.Popen(command, start_new_session=not managed)
+        print(command, self.server.pid, flush=True)
+        if not managed:
+            atexit.register(os.killpg, self.server.pid, signal.SIGKILL)
+        # Bench2Drive-PACR: retry RPCs only while our own server is alive.
+        # A cold world or Traffic Manager gets bounded readiness probes; route
+        # loading and driving use the regular evaluator timeout after startup.
+        client_timeout = args.timeout or self.client_timeout
+        startup_timeout = min(client_timeout, 10.0)
 
-                settings = carla.WorldSettings(
-                    synchronous_mode = True,
-                    fixed_delta_seconds = 1.0 / self.frame_rate,
-                    deterministic_ragdolls = True,
-                    spectator_as_ego = False
-                )
-                client.get_world().apply_settings(settings)
-                print(f"load_world success , attempts={attempts}", flush=True)
-                break
-            except Exception as e:
-                print(f"load_world failed , attempts={attempts}", flush=True)
-                print(e, flush=True)
-                attempts += 1
-                time.sleep(5)
-        attempts = 0
-        num_max_restarts = 40
-        while attempts < num_max_restarts:
+        def check_server(delay=0):
             try:
+                code = self.server.wait(timeout=delay)
+            except subprocess.TimeoutExpired:
+                return
+            raise RuntimeError(f"CARLA server pid {self.server.pid} exited with code {code} during startup")
+
+        def ready(label, attempts, connect):
+            for attempt in range(1, attempts + 1):
+                check_server()
+                try:
+                    result = connect()
+                except Exception as exc:
+                    check_server()
+                    print(f"{label} attempt {attempt}/{attempts} failed: {exc}", flush=True)
+                    if attempt == attempts:
+                        raise RuntimeError(f"{label} failed after {attempts} attempts") from exc
+                    check_server(delay=5)
+                else:
+                    check_server()
+                    print(f"{label} ready on attempt {attempt}", flush=True)
+                    return result
+
+        def connect_world():
+            client = carla.Client(args.host, args.port)
+            client.set_timeout(startup_timeout)
+            settings = carla.WorldSettings(
+                synchronous_mode=True,
+                fixed_delta_seconds=1.0 / self.frame_rate,
+                deterministic_ragdolls=True,
+                spectator_as_ego=False,
+            )
+            client.get_world().apply_settings(settings)
+            return client
+
+        def connect_traffic_manager():
+            if not managed:
                 args.traffic_manager_port = find_free_port(args.traffic_manager_port)
-                traffic_manager = client.get_trafficmanager(args.traffic_manager_port)
-                traffic_manager.set_synchronous_mode(True)
-                traffic_manager.set_hybrid_physics_mode(True)
-                print(f"traffic_manager init success, try_time={attempts}", flush=True)
-                break
-            except Exception as e:
-                print(f"traffic_manager init fail, try_time={attempts}", flush=True)
-                print(e, flush=True)
-                attempts += 1
-                time.sleep(5)
+            manager = client.get_trafficmanager(args.traffic_manager_port)
+            manager.set_synchronous_mode(True)
+            manager.set_hybrid_physics_mode(True)
+            return manager
+
+        client = ready("CARLA world", 20, connect_world)
+        traffic_manager = ready("CARLA Traffic Manager", 40, connect_traffic_manager)
+        client.set_timeout(client_timeout)
         return client, client_timeout, traffic_manager
 
     def _reset_world_settings(self):
@@ -360,8 +381,8 @@ class LeaderboardEvaluator(object):
 
             self.agent_instance = agent_class_obj(args.host, args.port, args.debug)
             self.agent_instance.set_global_plan(self.route_scenario.gps_route, self.route_scenario.route)
-            args.agent_config = args.agent_config + '+' + save_name
-            self.agent_instance.setup(args.agent_config)
+            # Bench2Drive-PACR: each route receives the original config and its own save name.
+            self.agent_instance.setup(args.agent_config + '+' + save_name)
 
             # Check and store the sensors
             if not self.sensors:
@@ -497,11 +518,7 @@ class LeaderboardEvaluator(object):
             self.statistics_manager.compute_global_statistics()
             self.statistics_manager.validate_and_write_statistics(self.sensors_initialized, crashed)
         
-        if crashed:
-            cmd2 = "ps -ef | grep '-graphicsadapter="+ str(args.gpu_rank) + "' | grep -v grep | awk '{print $2}' | xargs -r kill -9"
-            server = subprocess.Popen(cmd2, shell=True, preexec_fn=os.setsid)
-            atexit.register(os.killpg, server.pid, signal.SIGKILL)
-
+        # Bench2Drive-PACR: process cleanup uses the owned CARLA group only.
         return crashed
 
 def main():
