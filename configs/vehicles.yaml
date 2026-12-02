@@ -1,0 +1,38 @@
+# Mounts are [x forward, y right, z up], in metres in the vehicle frame.
+# The Passenger profile uses each agent's native sensor specifications.
+passenger:
+  blueprint: vehicle.lincoln.mkz_2020
+  sensors: {}
+micro:
+  blueprint: vehicle.micro.microlino
+  sensors:
+    CAM_FRONT:       [0.36, 0.00, 1.47]
+    CAM_BACK:        [-0.90, 0.00, 1.47]
+    CAM_FRONT_LEFT:  [0.12, -0.44, 1.47]
+    CAM_FRONT_RIGHT: [0.12, 0.44, 1.47]
+    CAM_BACK_LEFT:   [-0.14, -0.44, 1.47]
+    CAM_BACK_RIGHT:  [-0.14, 0.44, 1.47]
+    IMU: [-0.76, 0.00, 0.00]
+    GPS: [-0.76, 0.00, 0.00]
+performance:
+  blueprint: vehicle.mercedes.coupe_2020
+  sensors:
+    CAM_FRONT:       [0.76, 0.00, 1.55]
+    CAM_BACK:        [-1.91, 0.00, 1.55]
+    CAM_FRONT_LEFT:  [0.26, -0.54, 1.55]
+    CAM_FRONT_RIGHT: [0.26, 0.54, 1.55]
+    CAM_BACK_LEFT:   [-0.31, -0.54, 1.55]
+    CAM_BACK_RIGHT:  [-0.31, 0.54, 1.55]
+    IMU: [-1.42, 0.00, 0.00]
+    GPS: [-1.42, 0.00, 0.00]
+van:
+  blueprint: vehicle.mercedes.sprinter
+  sensors:
+    CAM_FRONT:       [2.63, 0.00, 2.67]
+    CAM_BACK:        [-2.53, 0.00, 2.97]
+    CAM_FRONT_LEFT:  [1.83, -0.82, 2.67]
+    CAM_FRONT_RIGHT: [1.83, 0.82, 2.67]
+    CAM_BACK_LEFT:   [-0.68, -0.82, 2.67]
+    CAM_BACK_RIGHT:  [-0.68, 0.82, 2.67]
+    IMU: [-1.84, 0.00, 0.00]
+    GPS: [-1.84, 0.00, 0.00]

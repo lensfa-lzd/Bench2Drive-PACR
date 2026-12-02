@@ -22,6 +22,12 @@ from leaderboard.envs.sensor_interface import CallBack, OpenDriveMapReader, Spee
 from leaderboard.autoagents.autonomous_agent import Track
 from leaderboard.autoagents.ros_base_agent import ROSBaseAgent
 
+# Bench2Drive-PACR extension: set ego friction and mount registered sensors for native and ROS agents.
+if os.environ.get("B2D_PACR_VEHICLE"):
+    from b2d_pacr import runtime as pacr
+else:
+    pacr = None
+
 IS_BENCH2DRIVE = os.environ.get('SAVE_PATH', None)
 if IS_BENCH2DRIVE:
     MAX_ALLOWED_RADIUS_SENSOR = 100.0  # for visualize
@@ -147,6 +153,8 @@ class AgentWrapper(object):
         return self._agent()
 
     def _preprocess_sensor_spec(self, sensor_spec):
+        if pacr:
+            sensor_spec = pacr.prepare_sensor(sensor_spec)
         type_ = sensor_spec["type"]
         id_ = sensor_spec["id"]
         attributes = {}
@@ -241,8 +249,11 @@ class AgentWrapper(object):
         :param vehicle: ego vehicle
         :return:
         """
+        if pacr:
+            pacr.apply_ego(vehicle)
         world = CarlaDataProvider.get_world()
         bp_library = world.get_blueprint_library()
+        sensor_actor_ids = {}
         for sensor_spec in self._agent.sensors():
             type_, id_, sensor_transform, attributes = self._preprocess_sensor_spec(sensor_spec)
 
@@ -258,6 +269,8 @@ class AgentWrapper(object):
                 for key, value in attributes.items():
                     bp.set_attribute(str(key), str(value))
                 sensor = CarlaDataProvider.get_world().spawn_actor(bp, sensor_transform, vehicle)
+                if pacr:
+                    sensor_actor_ids[id_] = sensor.id
 
             # setup callback
             sensor.listen(CallBack(id_, type_, sensor, self._agent.sensor_interface))
@@ -266,6 +279,8 @@ class AgentWrapper(object):
         # Some sensors miss sending data during the first ticks, so tick several times and remove the data
         for _ in range(10):
             world.tick()
+        if pacr:
+            pacr.observe_sensor_mounts(world.get_snapshot(), vehicle.id, sensor_actor_ids)
 
     def cleanup(self):
         """
@@ -303,6 +318,8 @@ class ROSAgentWrapper(AgentWrapper):
         :param vehicle: ego vehicle
         :return:
         """
+        if pacr:
+            pacr.apply_ego(vehicle)
         for sensor_spec in self._agent.sensors():
             type_, id_, transform, attributes = self._preprocess_sensor_spec(sensor_spec)
             uid = self._agent.spawn_object(type_, id_, transform, attributes, attach_to=vehicle.id)

@@ -23,6 +23,12 @@ import numpy as np
 import carla
 from agents.navigation.local_planner import RoadOption
 
+# Bench2Drive-PACR extension: select the requested ego blueprint and observe the spawned actor.
+if os.environ.get("B2D_PACR_VEHICLE"):
+    from b2d_pacr import runtime as pacr
+else:
+    pacr = None
+
 from srunner.scenarioconfigs.scenario_configuration import ActorConfigurationData
 from srunner.scenariomanager.carla_data_provider import CarlaDataProvider
 
@@ -146,11 +152,15 @@ class RouteScenario(BasicScenario):
         elevate_transform = self.route[0][0]
         elevate_transform.location.z += 0.5
 
-        ego_vehicle = CarlaDataProvider.request_new_actor('vehicle.lincoln.mkz_2020',
+        blueprint = pacr.ego_blueprint() if pacr else 'vehicle.lincoln.mkz_2020'
+        ego_vehicle = CarlaDataProvider.request_new_actor(blueprint,
                                                           elevate_transform,
                                                           rolename='hero')
         if not ego_vehicle:
             return
+
+        if pacr:
+            pacr.observe_ego(ego_vehicle)
 
         spectator = self.world.get_spectator()
         spectator.set_transform(carla.Transform(elevate_transform.location + carla.Location(z=50),

@@ -1,0 +1,7 @@
+# Deterministic linear interpolation between CARLA precipitation percentages.
+# Applied once per newly spawned ego or BackgroundActivity vehicle.
+precipitation_table:
+  - {rain: 0,   scale: 1.00}
+  - {rain: 30,  scale: 0.75}
+  - {rain: 60,  scale: 0.55}
+  - {rain: 100, scale: 0.35}

@@ -12,11 +12,18 @@ This module contains a statistics manager for the CARLA AD leaderboard
 from __future__ import print_function
 
 from dictor import dictor
+import os
 import math
 
 from srunner.scenariomanager.traffic_events import TrafficEventType
 
 from leaderboard.utils.checkpoint_tools import fetch_dict, save_dict
+
+# Bench2Drive-PACR extension: reset observations at route start and archive the current snapshot.
+if os.environ.get("B2D_PACR_VEHICLE"):
+    from b2d_pacr import runtime as pacr
+else:
+    pacr = None
 
 PENALTY_VALUE_DICT = {
     # Traffic events that substract a set amount of points.
@@ -315,6 +322,8 @@ class StatisticsManager(object):
         Creates the basic route data.
         This is done at the beginning to ensure the data is saved, even if a crash occurs
         """
+        if pacr:
+            pacr.begin_route()
         route_record = RouteRecord()
         route_record.route_id = route_id
         route_record.scenario_name = scenario_name
@@ -364,6 +373,8 @@ class StatisticsManager(object):
 
         route_record = self._results.checkpoint.records[route_index]
         route_record.index = route_index
+        if pacr:
+            route_record.physics_context = pacr.snapshot()
 
         target_reached = False
         score_penalty = 1.0

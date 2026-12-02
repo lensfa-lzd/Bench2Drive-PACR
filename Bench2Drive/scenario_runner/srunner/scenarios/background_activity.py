@@ -8,6 +8,7 @@
 Scenario spawning elements to make the town dynamic and interesting
 """
 
+import os
 from collections import OrderedDict
 import py_trees
 
@@ -18,6 +19,12 @@ from agents.navigation.local_planner import RoadOption
 from srunner.scenariomanager.carla_data_provider import CarlaDataProvider
 from srunner.scenariomanager.scenarioatomics.atomic_behaviors import AtomicBehavior
 from srunner.tools.scenario_helper import get_same_dir_lanes, get_opposite_dir_lanes
+
+# Bench2Drive-PACR extension: apply weather friction when BackgroundActivity first configures an actor.
+if os.environ.get("B2D_PACR_VEHICLE"):
+    from b2d_pacr import runtime as pacr
+else:
+    pacr = None
 
 JUNCTION_ENTRY = 'entry'
 JUNCTION_MIDDLE = 'middle'
@@ -2115,6 +2122,8 @@ class BackgroundBehavior(AtomicBehavior):
         self._tm.distance_to_leading_vehicle(actor, self._vehicle_leading_distance)
         self._tm.vehicle_lane_offset(actor, self._vehicle_offset)
         self._all_actors.append(actor)
+        if pacr:
+            pacr.apply_traffic(actor)
 
     def _spawn_actor(self, spawn_wp, ego_dist=0):
         """Spawns an actor"""
