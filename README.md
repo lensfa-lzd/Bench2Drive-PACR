@@ -2,7 +2,7 @@
 
 Evaluate a Bench2Drive driving agent on the official 220 routes with four ego vehicles and precipitation-dependent tire friction. The bundled DiffAD agent runs either the DiffAD or DiffAD + PACR checkpoint using the same four-step flow-matching configuration and PID controller.
 
-[Project page](https://lensfa-lzd.github.io/PACR/) · [PACR training code](https://github.com/lensfa-lzd/PACR) · [Model weights](https://huggingface.co/lensfa/PACR/tree/f93e114e40f3a6581cfb979064fb8a7ed0c3fc1d/DiffAD) · [Evaluate DiffAD](#evaluate-diffad) · [Use your own agent](#evaluate-your-own-bench2drive-agent)
+[Paper (arXiv:2612.03194)](https://arxiv.org/abs/2612.03194) · [Project page](https://lensfa-lzd.github.io/PACR/) · [PACR training code](https://github.com/lensfa-lzd/PACR) · [Model weights](https://huggingface.co/lensfa/PACR/tree/f93e114e40f3a6581cfb979064fb8a7ed0c3fc1d/DiffAD) · [Evaluate DiffAD](#evaluate-diffad) · [Use your own agent](#evaluate-your-own-bench2drive-agent)
 
 ## What Bench2Drive-PACR adds
 
@@ -148,3 +148,18 @@ B2D_RUN_CLOSED_LOOP=1 python -m pytest -q tests/test_closed_loop.py
 Release verification covered both checkpoints and all four vehicles on wet routes 1711 (Town12) and 28048 (Town02). Checks include the spawned blueprints, eight measured sensor mounts, tire-friction readback on ego and background vehicles, and frame metrics. The opt-in tests use route 1711 by default. `B2D_TEST_GPU` selects a GPU; `B2D_TEST_ROUTE_ID` selects a representative official route. Set `DIFFAD_BASE_CHECKPOINT` and `DIFFAD_PACR_CHECKPOINT` if using alternative local weight paths. CARLA closed-loop scores may vary between runs.
 
 Original Bench2Drive-PACR code is licensed under Apache-2.0. The embedded sources, DiffAD and external assets retain their respective terms. [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+## Citation
+
+```bibtex
+@misc{liang2026pacr,
+  title         = {{PACR}: Physics-Aware Constraint Regularization for Bridging
+                   the Planning-to-Execution Gap in End-to-End Autonomous Driving},
+  author        = {Liang, Zhuding and Yan, Tianyi and Gui, Xingtai and Wang, Jikai
+                   and Gong, Jiahao and Tan, Feiyang and Xu, Cheng-zhong and Shen, Jianbing},
+  year          = {2026},
+  eprint        = {2612.03194},
+  archivePrefix = {arXiv},
+  url           = {https://arxiv.org/abs/2612.03194}
+}
+```
